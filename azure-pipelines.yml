@@ -1,0 +1,188 @@
+trigger:
+- master
+
+pool:
+  name: self-hosted-pool
+  demands:
+    - Agent.Name -equals cicd-mlops-1-agent
+
+variables:
+  DATABRICKS_URL: https://adb-7405614521691654.14.azuredatabricks.net
+  JOB_ID: 329512543897169
+
+stages:
+
+# =========================
+# CI STAGE
+# =========================
+- stage: CI
+  displayName: CI Stage
+  jobs:
+  - job: Run_Tests
+    displayName: Run tests in Docker
+    steps:
+
+    - script: |
+        set -euo pipefail
+
+        echo "Building Docker image..."
+        docker build -t mlops-ci-test .
+
+        echo "Running tests inside container..."
+        docker run --rm mlops-ci-test
+      displayName: Docker Build and Test
+# =========================
+# DEV STAGE
+# =========================
+- stage: DEV
+  dependsOn: CI
+  condition: succeeded()
+  displayName: DEV Stage
+
+  jobs:
+  - job: Run_DEV
+    steps:
+    - script: |
+        set -euo pipefail
+
+        echo "Triggering DEV job..."
+
+        response=$(curl -s -X POST "$(DATABRICKS_URL)/api/2.1/jobs/run-now" \
+          -H "Authorization: Bearer $(DATABRICKS_TOKEN)" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "job_id": '"$(JOB_ID)"',
+            "notebook_params": {
+              "env": "dev",
+              "allow_prod": "false"
+            }
+          }')
+
+        run_id=$(echo $response | jq -r '.run_id')
+        echo "Run ID: $run_id"
+
+        status="PENDING"
+
+        while [[ "$status" != "TERMINATED" && "$status" != "SKIPPED" && "$status" != "INTERNAL_ERROR" ]]; do
+          sleep 20
+
+          run=$(curl -s -X GET "$(DATABRICKS_URL)/api/2.1/jobs/runs/get?run_id=$run_id" \
+            -H "Authorization: Bearer $(DATABRICKS_TOKEN)")
+
+          status=$(echo $run | jq -r '.state.life_cycle_state')
+          echo "Current Status: $status"
+        done
+
+        result=$(echo $run | jq -r '.state.result_state')
+
+        if [ "$result" != "SUCCESS" ]; then
+          echo "Databricks DEV job failed"
+          exit 1
+        fi
+
+        echo "DEV job completed successfully"
+      displayName: "Trigger DEV Job"
+
+# =========================
+# STAGING STAGE
+# =========================
+- stage: STAGING
+  displayName: STAGING Stage
+  dependsOn: DEV
+  condition: succeeded()
+
+  jobs:
+  - job: Run_STAGING
+    steps:
+    - script: |
+        set -euo pipefail
+
+        echo "Triggering STAGING job..."
+
+        response=$(curl -s -X POST "$(DATABRICKS_URL)/api/2.1/jobs/run-now" \
+          -H "Authorization: Bearer $(DATABRICKS_TOKEN)" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "job_id": '"$(JOB_ID)"',
+            "notebook_params": {
+              "env": "staging",
+              "allow_prod": "false"
+            }
+          }')
+
+        run_id=$(echo $response | jq -r '.run_id')
+        echo "Run ID: $run_id"
+
+        status="PENDING"
+
+        while [[ "$status" != "TERMINATED" && "$status" != "SKIPPED" && "$status" != "INTERNAL_ERROR" ]]; do
+          sleep 20
+
+          run=$(curl -s -X GET "$(DATABRICKS_URL)/api/2.1/jobs/runs/get?run_id=$run_id" \
+            -H "Authorization: Bearer $(DATABRICKS_TOKEN)")
+
+          status=$(echo $run | jq -r '.state.life_cycle_state')
+          echo "Current Status: $status"
+        done
+
+        result=$(echo $run | jq -r '.state.result_state')
+
+        if [ "$result" != "SUCCESS" ]; then
+          echo "Databricks STAGING job failed"
+          exit 1
+        fi
+
+        echo "STAGING job completed successfully"
+      displayName: "Trigger STAGING Job"
+
+# =========================
+# PROD STAGE
+# =========================
+- stage: PROD
+  displayName: PROD Stage
+  dependsOn: STAGING
+  condition: succeeded()
+
+  jobs:
+  - job: Run_PROD
+    steps:
+    - script: |
+        set -euo pipefail
+
+        echo "Triggering PROD job..."
+
+        response=$(curl -s -X POST "$(DATABRICKS_URL)/api/2.1/jobs/run-now" \
+          -H "Authorization: Bearer $(DATABRICKS_TOKEN)" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "job_id": '"$(JOB_ID)"',
+            "notebook_params": {
+              "env": "prod",
+              "allow_prod": "true"
+            }
+          }')
+
+        run_id=$(echo $response | jq -r '.run_id')
+        echo "Run ID: $run_id"
+
+        status="PENDING"
+
+        while [[ "$status" != "TERMINATED" && "$status" != "SKIPPED" && "$status" != "INTERNAL_ERROR" ]]; do
+          sleep 20
+
+          run=$(curl -s -X GET "$(DATABRICKS_URL)/api/2.1/jobs/runs/get?run_id=$run_id" \
+            -H "Authorization: Bearer $(DATABRICKS_TOKEN)")
+
+          status=$(echo $run | jq -r '.state.life_cycle_state')
+          echo "Current Status: $status"
+        done
+
+        result=$(echo $run | jq -r '.state.result_state')
+
+        if [ "$result" != "SUCCESS" ]; then
+          echo "Databricks PROD job failed"
+          exit 1
+        fi
+
+        echo "PROD job completed successfully"
+      displayName: "Trigger PROD Job"
